@@ -1,0 +1,44 @@
+{
+  "model_name": "perturbation_generator",
+  "version": "1.0.0",
+  "architecture": "PerturbationUNet",
+  "description": "Lightweight 4-level U-Net for real-time adversarial face perturbation generation",
+  "parameters": 3698979,
+  "input_shape": [
+    1,
+    3,
+    112,
+    112
+  ],
+  "output_shape": [
+    1,
+    3,
+    112,
+    112
+  ],
+  "opset_version": 17,
+  "epsilon": 0.15,
+  "training_metrics": {
+    "training_time_s": 148.4,
+    "total_epochs": 500.0,
+    "avg_inference_ms": 1.1,
+    "avg_ssim": 0.8373,
+    "avg_lpips": 0.0888,
+    "ensemble_evasion_rate": 1.0,
+    "final_total_loss": -1.0971,
+    "final_fr_evasion_loss": -0.6844
+  },
+  "files": {
+    "fp32_onnx": {
+      "filename": "perturbation_generator.onnx",
+      "size_bytes": 14797479,
+      "sha256": "42bbaea0bac57c1263b87c987faaf00f45b4f9908436a950a9eb21e1be1925dd"
+    },
+    "int8_onnx": {
+      "filename": "perturbation_generator_int8.onnx",
+      "size_bytes": 4785891,
+      "sha256": "f9edc6aef8414246251fc3635d459e92cc03be5a3319f10660cb2e5a66b80b98"
+    }
+  },
+  "pytorch_vs_onnx_max_diff": 8.001923561096191e-06
+}
