@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "goop-face": {
+      "type": "stdio",
+      "command": "goop-face-mcp",
+      "args": [],
+      "env": {
+        "GOOP_FACE_ENGINE_URL": "",
+        "GOOP_FACE_API_KEY": ""
+      }
+    }
+  }
+}

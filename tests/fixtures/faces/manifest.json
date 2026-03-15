@@ -1,0 +1,52 @@
+[
+  {
+    "index": 0,
+    "filename": "face_00.npy",
+    "skin_tone": "light",
+    "face_shape": "oval",
+    "eye_spacing": 34,
+    "lighting": "left",
+    "angle": "frontal",
+    "glasses": false
+  },
+  {
+    "index": 1,
+    "filename": "face_01.npy",
+    "skin_tone": "light-medium",
+    "face_shape": "round",
+    "eye_spacing": 41,
+    "lighting": "center",
+    "angle": "slight-left",
+    "glasses": false
+  },
+  {
+    "index": 2,
+    "filename": "face_02.npy",
+    "skin_tone": "medium",
+    "face_shape": "square",
+    "eye_spacing": 41,
+    "lighting": "right",
+    "angle": "slight-right",
+    "glasses": false
+  },
+  {
+    "index": 3,
+    "filename": "face_03.npy",
+    "skin_tone": "medium-dark",
+    "face_shape": "oval",
+    "eye_spacing": 32,
+    "lighting": "top",
+    "angle": "frontal",
+    "glasses": true
+  },
+  {
+    "index": 4,
+    "filename": "face_04.npy",
+    "skin_tone": "dark",
+    "face_shape": "round",
+    "eye_spacing": 32,
+    "lighting": "left",
+    "angle": "slight-left",
+    "glasses": false
+  }
+]

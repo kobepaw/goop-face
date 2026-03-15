@@ -1,0 +1,2 @@
+tests/fixtures/faces/*.npy filter=lfs diff=lfs merge=lfs -text
+src/goop_face/models/*.onnx filter=lfs diff=lfs merge=lfs -text
