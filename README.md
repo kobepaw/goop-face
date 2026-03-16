@@ -24,6 +24,10 @@ For MCP server support (adds the `goop-face-mcp` entry point):
 pip install "goop-face[mcp]"
 ```
 
+If you install the base package only, `goop-face-mcp` exits with a short
+install hint instead of a Python traceback. The MCP runtime is optional by
+design.
+
 For development:
 
 ```bash
@@ -135,6 +139,9 @@ for face in faces:
 
 goop-face exposes tools via [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) for AI agent integration. The `goop-face-mcp` entry point runs a FastMCP server over stdio transport.
 
+The MCP server only exposes stdio transport. Keep it behind the MCP host
+process rather than exposing it directly on the network.
+
 ### Claude Code
 
 Add to your project (creates `.mcp.json` in the project root):
@@ -149,6 +156,11 @@ Add to your project (creates `.mcp.json` in the project root):
   }
 }
 ```
+
+For production backends, prefer an `https://...` URL or a loopback endpoint
+that you tunnel separately. `GOOP_FACE_API_KEY` is only forwarded to the
+configured backend as an `Authorization: Bearer ...` header and is not used
+during local-only operation.
 
 Or add globally to `~/.claude/settings.local.json` with backend configuration:
 
