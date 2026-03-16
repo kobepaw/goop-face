@@ -1,7 +1,7 @@
 """Client-side face detection and alignment.
 
-Runs locally — no data leaves the machine. Uses InsightFace for detection
-and alignment before sending to the backend for protection.
+This module runs locally and returns detected/aligned face crops to the
+caller. It does not perform network I/O itself.
 """
 
 from __future__ import annotations
@@ -26,8 +26,9 @@ class DetectedFace:
 class FaceDetector:
     """Face detection and alignment using InsightFace.
 
-    Face detection runs client-side so raw images never leave the user's
-    machine. Only the detected/aligned face crop is sent to the backend.
+    Detection and alignment happen client-side. This class returns bounding
+    boxes and aligned crops to the caller; whether image data is later sent
+    elsewhere depends on the calling code.
     """
 
     def __init__(self, min_face_size: int = 30, det_thresh: float = 0.5):

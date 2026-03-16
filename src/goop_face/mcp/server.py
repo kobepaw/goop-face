@@ -1,7 +1,9 @@
 """MCP server exposing goop-face tools to AI agents.
 
-Uses FastMCP over stdio transport. All tools accept file paths
-and return JSON. Face detection is always local (privacy-preserving).
+Uses FastMCP over stdio transport. All tools accept file paths and return
+JSON. `detect_faces` stays local; `protect_face` and `analyze_face` may
+process locally or upload the full input image to a configured backend,
+depending on tier and tool.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import time
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
+from PIL import Image, UnidentifiedImageError
 
 # All logging to stderr — stdout reserved for MCP JSON-RPC
 logging.basicConfig(
@@ -26,10 +29,11 @@ logger = logging.getLogger("goop_face.mcp")
 mcp_server = FastMCP(
     "goop-face",
     instructions=(
-        "Facial privacy protection tools. Detects faces locally "
-        "(no data leaves the machine), then protects them from "
-        "recognition systems using adversarial perturbations. "
-        "Supports local CPU inference or GPU backend for higher quality."
+        "Facial privacy protection tools. Face detection stays local. "
+        "Local protection runs on-device; server-backed protection and "
+        "analysis upload the full input image to the configured backend "
+        "for processing. Supports local CPU inference or GPU backend for "
+        "higher quality."
     ),
 )
 
@@ -44,47 +48,91 @@ _local_protector = None  # LocalProtector (for T1 local tier)
 
 MAX_BATCH_SIZE = 50
 
-# Prefixes that must never be accessed via MCP tool inputs
-_BLOCKED_PREFIXES = ("/etc", "/proc", "/sys", "/dev", "/var/run")
+
+def _canonical_path(path: Path, *, must_exist: bool) -> Path:
+    expanded = path.expanduser()
+    try:
+        return expanded.resolve(strict=must_exist)
+    except FileNotFoundError:
+        raise
+
+
+def _is_within_root(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _canonical_roots(roots: tuple[Path, ...]) -> tuple[Path, ...]:
+    return tuple(_canonical_path(root, must_exist=False) for root in roots)
+
+
+def _ensure_allowed_path(
+    path: Path,
+    roots: tuple[Path, ...],
+    *,
+    label: str,
+    must_exist: bool,
+) -> Path:
+    canonical_path = _canonical_path(path, must_exist=must_exist)
+    canonical_roots = _canonical_roots(roots)
+
+    if not any(_is_within_root(canonical_path, root) for root in canonical_roots):
+        allowed = ", ".join(str(root) for root in canonical_roots)
+        raise ValueError(f"Access denied: {label} is outside approved roots ({allowed})")
+
+    return canonical_path
+
+
+def _validate_image_file(path: Path) -> None:
+    try:
+        with Image.open(path) as image:
+            image.verify()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError(f"Not an image file: {path}") from exc
 
 
 def _validate_image_path(path_str: str) -> Path:
-    """Validate and resolve image path, blocking traversal attempts."""
-    # Block explicit traversal sequences before resolving
-    if ".." in path_str:
-        raise ValueError(f"Access denied: path traversal detected in {path_str}")
+    """Validate and resolve an image path inside approved input roots."""
+    assert _config is not None
 
-    path = Path(path_str).resolve()
-
-    if any(str(path).startswith(p) for p in _BLOCKED_PREFIXES):
-        raise ValueError(f"Access denied: {path_str}")
-
-    if not path.exists():
-        raise FileNotFoundError(f"Image not found: {path_str}")
+    raw_path = Path(path_str)
+    try:
+        path = _ensure_allowed_path(
+            raw_path,
+            _config.input_roots,
+            label="image_path",
+            must_exist=True,
+        )
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Image not found: {path_str}") from exc
 
     if not path.is_file():
         raise ValueError(f"Not a file: {path_str}")
 
-    # Block symlinks pointing outside their parent directory
-    if path.is_symlink():
-        real = path.resolve()
-        parent = path.parent.resolve()
-        if not str(real).startswith(str(parent)):
-            raise ValueError(f"Access denied: symlink escapes parent directory: {path_str}")
-
+    _validate_image_file(path)
     return path
 
 
 def _resolve_output_path(output_path: str, input_path: Path) -> Path:
-    """Resolve the output path, using config.output_dir as default directory."""
+    """Resolve an output path inside approved output roots."""
     assert _config is not None
-    if output_path:
-        return Path(output_path)
-    # Use config.output_dir as the default output directory
-    if _config.output_dir != Path("."):
-        _config.output_dir.mkdir(parents=True, exist_ok=True)
-        return _config.output_dir / f"{input_path.stem}_protected{input_path.suffix}"
-    return input_path.with_stem(f"{input_path.stem}_protected")
+
+    raw_output = (
+        Path(output_path)
+        if output_path
+        else (
+            _config.output_dir / f"{input_path.stem}_protected{input_path.suffix}"
+            if _config.output_dir != Path(".")
+            else input_path.with_stem(f"{input_path.stem}_protected")
+        )
+    )
+
+    canonical_parent = _ensure_allowed_path(
+        raw_output.parent,
+        _config.output_roots,
+        label="output_path",
+        must_exist=False,
+    )
+    return canonical_parent / raw_output.name
 
 
 def _init():
@@ -164,8 +212,13 @@ async def protect_face(
 ) -> str:
     """Protect a facial image from recognition systems.
 
-    Face detection runs locally — the original image never leaves your machine.
-    Only the detected face crop is processed (locally or sent to the GPU backend).
+    Data flow depends on the selected tier:
+
+    - `local`: reads the full image locally, detects faces locally, and runs
+      the bundled ONNX model on aligned face crops.
+    - `server`: uploads the full input image to the configured backend client.
+    - `auto`: prefers `server` when a backend is configured; otherwise falls
+      back to `local`.
 
     Args:
         image_path: Absolute path to the input image file.
@@ -196,11 +249,15 @@ async def protect_face(
     except ValueError as e:
         return json.dumps({"error": str(e)})
 
-    out_path = _resolve_output_path(output_path, path)
+    try:
+        out_path = _resolve_output_path(output_path, path)
+    except (ValueError, FileNotFoundError) as e:
+        return json.dumps({"error": str(e)})
 
     if selected_tier == "local":
         assert _local_protector is not None  # guaranteed by _select_tier
         try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
             result = await asyncio.to_thread(
                 _local_protector.protect,
                 str(path),
@@ -305,7 +362,8 @@ async def detect_faces(image_path: str) -> str:
 async def analyze_face(image_path: str) -> str:
     """Analyze a face image's vulnerability to facial recognition systems.
 
-    Requires a running goop-face-engine backend (GOOP_FACE_ENGINE_URL).
+    Requires a running goop-face-engine backend (GOOP_FACE_ENGINE_URL) and
+    uploads the full input image to that backend.
 
     Args:
         image_path: Absolute path to the face image file.

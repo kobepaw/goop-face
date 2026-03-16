@@ -22,6 +22,13 @@ Email: kobepaw@proton.me
 - Local ONNX inference pipeline
 - Face detection integration
 
+## Privacy and Data Flow Notes
+
+- `detect_faces` and the local protection path run in-process on the local machine.
+- The first use of InsightFace downloads its model from upstream.
+- Server-backed `protect` and `analyze` requests currently send the full input image to the configured `goop-face-engine` backend.
+- `auto` mode prefers the configured backend over local inference.
+
 Out of scope:
 - goop-face-engine (separate project)
 - InsightFace upstream vulnerabilities (report to their maintainers)
