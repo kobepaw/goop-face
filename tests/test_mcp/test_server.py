@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -35,6 +36,12 @@ def _make_test_image(tmp_path: Path, name: str = "face.png") -> Path:
     return path
 
 
+def _make_test_text_file(tmp_path: Path, name: str = "note.txt") -> Path:
+    path = tmp_path / name
+    path.write_text("not an image", encoding="utf-8")
+    return path
+
+
 def _mock_local_result():
     """Create a mock LocalProtectionResult."""
     mock = MagicMock()
@@ -63,21 +70,34 @@ def _mock_server_result():
     return mock
 
 
-def _inject_local_protector(mock_protector):
+def _inject_local_protector(mock_protector, root: Path | None = None):
     """Inject a mock local protector into the server module."""
     from goop_face.mcp.config import MCPConfig
 
-    server_module._config = MCPConfig()
+    server_module._config = MCPConfig(
+        input_roots=(root or Path.cwd(),),
+        output_roots=((root or Path.cwd()),),
+    )
     server_module._local_protector = mock_protector
     server_module._detector = None
     server_module._client = None
 
 
-def _inject_server_client(mock_client, mock_detector=None):
+def _inject_server_client(
+    mock_client,
+    mock_detector=None,
+    root: Path | None = None,
+    output_root: Path | None = None,
+):
     """Inject a mock server client into the server module."""
     from goop_face.mcp.config import MCPConfig
 
-    server_module._config = MCPConfig(engine_url="http://test:8900")
+    resolved_root = root or Path.cwd()
+    server_module._config = MCPConfig(
+        engine_url="http://test:8900",
+        input_roots=(resolved_root,),
+        output_roots=(output_root or resolved_root,),
+    )
     server_module._client = mock_client
     server_module._detector = mock_detector
     server_module._local_protector = None
@@ -97,6 +117,8 @@ class TestMCPConfig:
         assert cfg.api_key is None
         assert cfg.default_mode == "balanced"
         assert cfg.output_dir == Path(".")
+        assert Path.cwd() in cfg.input_roots
+        assert Path.cwd() in cfg.output_roots
 
     def test_config_loads_from_env(self, monkeypatch):
         from goop_face.mcp.config import MCPConfig
@@ -105,12 +127,19 @@ class TestMCPConfig:
         monkeypatch.setenv("GOOP_FACE_API_KEY", "secret-key")
         monkeypatch.setenv("GOOP_FACE_DEFAULT_MODE", "maximum")
         monkeypatch.setenv("GOOP_FACE_OUTPUT_DIR", "/tmp/faces")
+        monkeypatch.setenv(
+            "GOOP_FACE_INPUT_ROOTS",
+            os.pathsep.join(("/tmp/input-a", "/tmp/input-b")),
+        )
+        monkeypatch.setenv("GOOP_FACE_OUTPUT_ROOTS", "/tmp/output-a")
 
         cfg = MCPConfig()
         assert cfg.engine_url == "http://gpu:8900"
         assert cfg.api_key == "secret-key"
         assert cfg.default_mode == "maximum"
         assert cfg.output_dir == Path("/tmp/faces")
+        assert cfg.input_roots == (Path("/tmp/input-a"), Path("/tmp/input-b"))
+        assert cfg.output_roots == (Path("/tmp/output-a"),)
 
     def test_config_explicit_overrides_env(self, monkeypatch):
         from goop_face.mcp.config import MCPConfig
@@ -182,11 +211,12 @@ class TestTierSelection:
 
 class TestDetectFaces:
     @pytest.mark.asyncio
-    async def test_file_not_found(self):
+    async def test_file_not_found(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
-        result = json.loads(await detect_faces("/nonexistent/image.png"))
+        missing_path = tmp_path / "missing.png"
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
+        result = json.loads(await detect_faces(str(missing_path)))
         assert "error" in result
         assert "Image not found" in result["error"]
 
@@ -194,9 +224,9 @@ class TestDetectFaces:
     async def test_no_detector(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
-        server_module._detector = None
         img_path = _make_test_image(tmp_path)
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
+        server_module._detector = None
 
         result = json.loads(await detect_faces(str(img_path)))
         assert "error" in result
@@ -206,12 +236,12 @@ class TestDetectFaces:
     async def test_success(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
         mock_det = MagicMock()
         face = MagicMock()
         face.bbox = (10, 20, 110, 120)
         face.confidence = 0.9876
         mock_det.detect.return_value = [face]
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
         server_module._detector = mock_det
 
         img_path = _make_test_image(tmp_path)
@@ -226,9 +256,9 @@ class TestDetectFaces:
     async def test_detection_error(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
         mock_det = MagicMock()
         mock_det.detect.side_effect = RuntimeError("corrupt image")
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
         server_module._detector = mock_det
 
         img_path = _make_test_image(tmp_path)
@@ -244,11 +274,12 @@ class TestDetectFaces:
 
 class TestProtectFace:
     @pytest.mark.asyncio
-    async def test_file_not_found(self):
+    async def test_file_not_found(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
-        result = json.loads(await protect_face("/nonexistent/image.png"))
+        missing_path = tmp_path / "missing.png"
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
+        result = json.loads(await protect_face(str(missing_path)))
         assert "error" in result
         assert "Image not found" in result["error"]
 
@@ -256,8 +287,8 @@ class TestProtectFace:
     async def test_invalid_mode(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
         img_path = _make_test_image(tmp_path)
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
 
         result = json.loads(await protect_face(str(img_path), mode="ultra"))
         assert "error" in result
@@ -267,7 +298,7 @@ class TestProtectFace:
     async def test_local_tier(self, tmp_path):
         mock_protector = MagicMock()
         mock_protector.protect.return_value = _mock_local_result()
-        _inject_local_protector(mock_protector)
+        _inject_local_protector(mock_protector, root=tmp_path)
 
         img_path = _make_test_image(tmp_path)
         result = json.loads(await protect_face(str(img_path), tier="local", mode="balanced"))
@@ -289,7 +320,7 @@ class TestProtectFace:
         mock_client = MagicMock()
         mock_client.protect.return_value = _mock_server_result()
         mock_detector = MagicMock()
-        _inject_server_client(mock_client, mock_detector=mock_detector)
+        _inject_server_client(mock_client, mock_detector=mock_detector, root=tmp_path)
 
         img_path = _make_test_image(tmp_path)
         result = json.loads(await protect_face(str(img_path), tier="server"))
@@ -312,7 +343,11 @@ class TestProtectFace:
 
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig(engine_url="http://test:8900")
+        server_module._config = MCPConfig(
+            engine_url="http://test:8900",
+            input_roots=(tmp_path,),
+            output_roots=(tmp_path,),
+        )
         server_module._client = mock_client
         server_module._local_protector = mock_protector
         server_module._detector = mock_detector
@@ -329,7 +364,7 @@ class TestProtectFace:
     async def test_auto_tier_falls_back_to_local(self, tmp_path):
         mock_protector = MagicMock()
         mock_protector.protect.return_value = _mock_local_result()
-        _inject_local_protector(mock_protector)
+        _inject_local_protector(mock_protector, root=tmp_path)
 
         img_path = _make_test_image(tmp_path)
         result = json.loads(await protect_face(str(img_path), tier="auto"))
@@ -340,7 +375,7 @@ class TestProtectFace:
     async def test_custom_output_path(self, tmp_path):
         mock_protector = MagicMock()
         mock_protector.protect.return_value = _mock_local_result()
-        _inject_local_protector(mock_protector)
+        _inject_local_protector(mock_protector, root=tmp_path)
 
         img_path = _make_test_image(tmp_path)
         out = tmp_path / "custom_output.png"
@@ -349,10 +384,38 @@ class TestProtectFace:
         assert result["output_path"] == str(out)
 
     @pytest.mark.asyncio
+    async def test_output_path_outside_approved_root_rejected(self, tmp_path):
+        mock_protector = MagicMock()
+        mock_protector.protect.return_value = _mock_local_result()
+        _inject_local_protector(mock_protector, root=tmp_path)
+
+        img_path = _make_test_image(tmp_path)
+        outside_path = tmp_path.parent / "escape.png"
+        result = json.loads(
+            await protect_face(str(img_path), tier="local", output_path=str(outside_path))
+        )
+
+        assert "error" in result
+        assert "outside approved roots" in result["error"]
+        mock_protector.protect.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_server_tier_rejects_non_image_before_upload(self, tmp_path):
+        mock_client = MagicMock()
+        _inject_server_client(mock_client, root=tmp_path)
+
+        text_path = _make_test_text_file(tmp_path)
+        result = json.loads(await protect_face(str(text_path), tier="server"))
+
+        assert "error" in result
+        assert "Not an image file" in result["error"]
+        mock_client.protect.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_server_tier_backend_error(self, tmp_path):
         mock_client = MagicMock()
         mock_client.protect.side_effect = ConnectionError("refused")
-        _inject_server_client(mock_client)
+        _inject_server_client(mock_client, root=tmp_path)
 
         img_path = _make_test_image(tmp_path)
         result = json.loads(await protect_face(str(img_path), tier="server"))
@@ -364,7 +427,7 @@ class TestProtectFace:
     async def test_local_tier_protection_error(self, tmp_path):
         mock_protector = MagicMock()
         mock_protector.protect.side_effect = RuntimeError("ONNX inference failed")
-        _inject_local_protector(mock_protector)
+        _inject_local_protector(mock_protector, root=tmp_path)
 
         img_path = _make_test_image(tmp_path)
         result = json.loads(await protect_face(str(img_path), tier="local"))
@@ -383,19 +446,20 @@ class TestAnalyzeFace:
     async def test_no_backend(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
         img_path = _make_test_image(tmp_path)
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
 
         result = json.loads(await analyze_face(str(img_path)))
         assert "error" in result
         assert "No backend configured" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_file_not_found(self):
+    async def test_file_not_found(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
-        result = json.loads(await analyze_face("/nonexistent/image.png"))
+        missing_path = tmp_path / "missing.png"
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
+        result = json.loads(await analyze_face(str(missing_path)))
         assert "error" in result
         assert "Image not found" in result["error"]
 
@@ -409,7 +473,7 @@ class TestAnalyzeFace:
                 {"name": "FaceNet", "match_score": 0.88},
             ],
         }
-        _inject_server_client(mock_client)
+        _inject_server_client(mock_client, root=tmp_path)
 
         img_path = _make_test_image(tmp_path)
         result = json.loads(await analyze_face(str(img_path)))
@@ -422,7 +486,7 @@ class TestAnalyzeFace:
     async def test_analysis_error(self, tmp_path):
         mock_client = MagicMock()
         mock_client.analyze.side_effect = RuntimeError("model error")
-        _inject_server_client(mock_client)
+        _inject_server_client(mock_client, root=tmp_path)
 
         img_path = _make_test_image(tmp_path)
         result = json.loads(await analyze_face(str(img_path)))
@@ -440,7 +504,7 @@ class TestBatchProtect:
     async def test_batch_success(self, tmp_path):
         mock_protector = MagicMock()
         mock_protector.protect.return_value = _mock_local_result()
-        _inject_local_protector(mock_protector)
+        _inject_local_protector(mock_protector, root=tmp_path)
 
         paths = [str(_make_test_image(tmp_path, f"face_{i}.png")) for i in range(3)]
         result = json.loads(await batch_protect(paths, tier="local", mode="balanced"))
@@ -456,10 +520,10 @@ class TestBatchProtect:
     async def test_batch_mixed_results(self, tmp_path):
         mock_protector = MagicMock()
         mock_protector.protect.return_value = _mock_local_result()
-        _inject_local_protector(mock_protector)
+        _inject_local_protector(mock_protector, root=tmp_path)
 
         good_path = str(_make_test_image(tmp_path, "good.png"))
-        bad_path = "/nonexistent/image.png"
+        bad_path = str(tmp_path / "missing.png")
         result = json.loads(
             await batch_protect([good_path, bad_path], tier="local", mode="balanced")
         )
@@ -472,7 +536,7 @@ class TestBatchProtect:
     async def test_batch_empty_list(self):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
+        server_module._config = MCPConfig(input_roots=(Path.cwd(),), output_roots=(Path.cwd(),))
         result = json.loads(await batch_protect([]))
         assert "error" in result
         assert "must not be empty" in result["error"]
@@ -481,7 +545,7 @@ class TestBatchProtect:
     async def test_batch_exceeds_max_size(self):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
+        server_module._config = MCPConfig(input_roots=(Path.cwd(),), output_roots=(Path.cwd(),))
         paths = [f"/fake/img_{i}.png" for i in range(MAX_BATCH_SIZE + 1)]
         result = json.loads(await batch_protect(paths))
         assert "error" in result
@@ -494,58 +558,119 @@ class TestBatchProtect:
 
 
 class TestPathValidation:
-    def test_path_traversal_blocked(self):
-        with pytest.raises(ValueError, match="path traversal"):
-            _validate_image_path("../../etc/passwd")
+    def test_rejects_path_outside_allowlisted_roots(self, tmp_path):
+        from goop_face.mcp.config import MCPConfig
 
-    def test_blocked_prefix_etc(self, tmp_path):
-        with pytest.raises(ValueError, match="Access denied"):
-            _validate_image_path("/etc/passwd")
+        img_path = _make_test_image(tmp_path, "outside.png")
+        server_module._config = MCPConfig(
+            input_roots=(tmp_path / "allowed",),
+            output_roots=(tmp_path / "allowed",),
+        )
 
-    def test_blocked_prefix_proc(self):
-        with pytest.raises(ValueError, match="Access denied"):
-            _validate_image_path("/proc/self/environ")
+        with pytest.raises(ValueError, match="outside approved roots"):
+            _validate_image_path(str(img_path))
 
-    def test_file_not_found(self):
+    def test_file_not_found(self, tmp_path):
+        from goop_face.mcp.config import MCPConfig
+
+        missing_path = tmp_path / "missing.png"
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
+
         with pytest.raises(FileNotFoundError, match="Image not found"):
-            _validate_image_path("/tmp/nonexistent_test_image_12345.png")
+            _validate_image_path(str(missing_path))
 
     def test_not_a_file(self, tmp_path):
+        from goop_face.mcp.config import MCPConfig
+
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
         with pytest.raises(ValueError, match="Not a file"):
             _validate_image_path(str(tmp_path))
 
     def test_valid_path(self, tmp_path):
+        from goop_face.mcp.config import MCPConfig
+
         img_path = _make_test_image(tmp_path)
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
         result = _validate_image_path(str(img_path))
         assert result.exists()
         assert result.is_file()
 
-    @pytest.mark.asyncio
-    async def test_protect_face_blocks_traversal(self, tmp_path):
+    def test_dotdot_path_inside_allowlisted_root_is_allowed(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
-        result = json.loads(await protect_face("../../etc/shadow"))
-        assert "error" in result
-        assert "path traversal" in result["error"]
+        nested_dir = tmp_path / "nested"
+        nested_dir.mkdir()
+        img_path = _make_test_image(tmp_path)
+        path_with_dotdot = nested_dir / ".." / img_path.name
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
 
-    @pytest.mark.asyncio
-    async def test_detect_faces_blocks_traversal(self, tmp_path):
+        result = _validate_image_path(str(path_with_dotdot))
+        assert result == img_path.resolve()
+
+    def test_symlink_escape_is_rejected(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
-        result = json.loads(await detect_faces("/proc/self/maps"))
-        assert "error" in result
-        assert "Access denied" in result["error"]
+        allowed_root = tmp_path / "allowed"
+        allowed_root.mkdir()
+        outside_root = tmp_path / "outside"
+        outside_root.mkdir()
+        outside_image = _make_test_image(outside_root, "outside.png")
+        symlink_path = allowed_root / "linked.png"
+        symlink_path.symlink_to(outside_image)
+        server_module._config = MCPConfig(input_roots=(allowed_root,), output_roots=(allowed_root,))
 
-    @pytest.mark.asyncio
-    async def test_analyze_face_blocks_traversal(self, tmp_path):
+        with pytest.raises(ValueError, match="outside approved roots"):
+            _validate_image_path(str(symlink_path))
+
+    def test_canonicalized_root_alias_is_allowed(self, tmp_path):
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig()
-        result = json.loads(await analyze_face("/sys/class/dmi/id/product_name"))
+        real_root = tmp_path / "real"
+        real_root.mkdir()
+        alias_root = tmp_path / "alias"
+        alias_root.symlink_to(real_root, target_is_directory=True)
+        img_path = _make_test_image(real_root, "aliased.png")
+        server_module._config = MCPConfig(input_roots=(alias_root,), output_roots=(alias_root,))
+
+        result = _validate_image_path(str(img_path))
+        assert result == img_path.resolve()
+
+    @pytest.mark.asyncio
+    async def test_protect_face_rejects_path_outside_allowlist(self, tmp_path):
+        from goop_face.mcp.config import MCPConfig
+
+        img_path = _make_test_text_file(tmp_path, "outside.txt")
+        server_module._config = MCPConfig(
+            input_roots=(tmp_path / "allowed",),
+            output_roots=(tmp_path / "allowed",),
+        )
+        result = json.loads(await protect_face(str(img_path)))
         assert "error" in result
-        assert "Access denied" in result["error"]
+        assert "outside approved roots" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_detect_faces_rejects_non_image(self, tmp_path):
+        from goop_face.mcp.config import MCPConfig
+
+        text_path = _make_test_text_file(tmp_path)
+        server_module._config = MCPConfig(input_roots=(tmp_path,), output_roots=(tmp_path,))
+        result = json.loads(await detect_faces(str(text_path)))
+        assert "error" in result
+        assert "Not an image file" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_analyze_face_rejects_non_image(self, tmp_path):
+        from goop_face.mcp.config import MCPConfig
+
+        text_path = _make_test_text_file(tmp_path)
+        server_module._config = MCPConfig(
+            engine_url="http://test:8900",
+            input_roots=(tmp_path,),
+            output_roots=(tmp_path,),
+        )
+        result = json.loads(await analyze_face(str(text_path)))
+        assert "error" in result
+        assert "Not an image file" in result["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -575,7 +700,11 @@ class TestConfigValidation:
 
         from goop_face.mcp.config import MCPConfig
 
-        server_module._config = MCPConfig(default_mode="maximum")
+        server_module._config = MCPConfig(
+            default_mode="maximum",
+            input_roots=(tmp_path,),
+            output_roots=(tmp_path,),
+        )
         server_module._local_protector = mock_protector
         server_module._detector = None
         server_module._client = None
@@ -591,3 +720,4 @@ class TestConfigValidation:
         monkeypatch.setenv("GOOP_FACE_OUTPUT_DIR", str(tmp_path / "output"))
         cfg = MCPConfig()
         assert cfg.output_dir == tmp_path / "output"
+        assert cfg.output_roots == (tmp_path / "output",)

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
+from PIL import Image, UnidentifiedImageError
 
 # All logging to stderr — stdout reserved for MCP JSON-RPC
 logging.basicConfig(
@@ -47,47 +48,91 @@ _local_protector = None  # LocalProtector (for T1 local tier)
 
 MAX_BATCH_SIZE = 50
 
-# Prefixes that must never be accessed via MCP tool inputs
-_BLOCKED_PREFIXES = ("/etc", "/proc", "/sys", "/dev", "/var/run")
+
+def _canonical_path(path: Path, *, must_exist: bool) -> Path:
+    expanded = path.expanduser()
+    try:
+        return expanded.resolve(strict=must_exist)
+    except FileNotFoundError:
+        raise
+
+
+def _is_within_root(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _canonical_roots(roots: tuple[Path, ...]) -> tuple[Path, ...]:
+    return tuple(_canonical_path(root, must_exist=False) for root in roots)
+
+
+def _ensure_allowed_path(
+    path: Path,
+    roots: tuple[Path, ...],
+    *,
+    label: str,
+    must_exist: bool,
+) -> Path:
+    canonical_path = _canonical_path(path, must_exist=must_exist)
+    canonical_roots = _canonical_roots(roots)
+
+    if not any(_is_within_root(canonical_path, root) for root in canonical_roots):
+        allowed = ", ".join(str(root) for root in canonical_roots)
+        raise ValueError(f"Access denied: {label} is outside approved roots ({allowed})")
+
+    return canonical_path
+
+
+def _validate_image_file(path: Path) -> None:
+    try:
+        with Image.open(path) as image:
+            image.verify()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError(f"Not an image file: {path}") from exc
 
 
 def _validate_image_path(path_str: str) -> Path:
-    """Validate and resolve image path, blocking traversal attempts."""
-    # Block explicit traversal sequences before resolving
-    if ".." in path_str:
-        raise ValueError(f"Access denied: path traversal detected in {path_str}")
+    """Validate and resolve an image path inside approved input roots."""
+    assert _config is not None
 
-    path = Path(path_str).resolve()
-
-    if any(str(path).startswith(p) for p in _BLOCKED_PREFIXES):
-        raise ValueError(f"Access denied: {path_str}")
-
-    if not path.exists():
-        raise FileNotFoundError(f"Image not found: {path_str}")
+    raw_path = Path(path_str)
+    try:
+        path = _ensure_allowed_path(
+            raw_path,
+            _config.input_roots,
+            label="image_path",
+            must_exist=True,
+        )
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Image not found: {path_str}") from exc
 
     if not path.is_file():
         raise ValueError(f"Not a file: {path_str}")
 
-    # Block symlinks pointing outside their parent directory
-    if path.is_symlink():
-        real = path.resolve()
-        parent = path.parent.resolve()
-        if not str(real).startswith(str(parent)):
-            raise ValueError(f"Access denied: symlink escapes parent directory: {path_str}")
-
+    _validate_image_file(path)
     return path
 
 
 def _resolve_output_path(output_path: str, input_path: Path) -> Path:
-    """Resolve the output path, using config.output_dir as default directory."""
+    """Resolve an output path inside approved output roots."""
     assert _config is not None
-    if output_path:
-        return Path(output_path)
-    # Use config.output_dir as the default output directory
-    if _config.output_dir != Path("."):
-        _config.output_dir.mkdir(parents=True, exist_ok=True)
-        return _config.output_dir / f"{input_path.stem}_protected{input_path.suffix}"
-    return input_path.with_stem(f"{input_path.stem}_protected")
+
+    raw_output = (
+        Path(output_path)
+        if output_path
+        else (
+            _config.output_dir / f"{input_path.stem}_protected{input_path.suffix}"
+            if _config.output_dir != Path(".")
+            else input_path.with_stem(f"{input_path.stem}_protected")
+        )
+    )
+
+    canonical_parent = _ensure_allowed_path(
+        raw_output.parent,
+        _config.output_roots,
+        label="output_path",
+        must_exist=False,
+    )
+    return canonical_parent / raw_output.name
 
 
 def _init():
@@ -204,11 +249,15 @@ async def protect_face(
     except ValueError as e:
         return json.dumps({"error": str(e)})
 
-    out_path = _resolve_output_path(output_path, path)
+    try:
+        out_path = _resolve_output_path(output_path, path)
+    except (ValueError, FileNotFoundError) as e:
+        return json.dumps({"error": str(e)})
 
     if selected_tier == "local":
         assert _local_protector is not None  # guaranteed by _select_tier
         try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
             result = await asyncio.to_thread(
                 _local_protector.protect,
                 str(path),
