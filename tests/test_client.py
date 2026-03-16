@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from unittest.mock import patch
 
 import httpx
@@ -61,10 +62,12 @@ class _CountingTransport(httpx.BaseTransport):
     def __init__(self, responses: list[httpx.Response]):
         self._responses = list(responses)
         self.call_count = 0
+        self.requests: list[httpx.Request] = []
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         idx = min(self.call_count, len(self._responses) - 1)
         self.call_count += 1
+        self.requests.append(request)
         return self._responses[idx]
 
 
@@ -74,10 +77,12 @@ class _AsyncCountingTransport(httpx.AsyncBaseTransport):
     def __init__(self, responses: list[httpx.Response]):
         self._responses = list(responses)
         self.call_count = 0
+        self.requests: list[httpx.Request] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         idx = min(self.call_count, len(self._responses) - 1)
         self.call_count += 1
+        self.requests.append(request)
         return self._responses[idx]
 
 
@@ -181,6 +186,31 @@ class TestGoopFaceClient:
 
         assert statuses == ["uploading", "processing", "complete"]
         assert isinstance(result, ProtectionResult)
+        client.close()
+
+    def test_protect_uploads_full_input_image(self, tmp_image):
+        transport = _CountingTransport([_json_response(PROTECT_RESPONSE)])
+        client = GoopFaceClient(base_url="http://test")
+        client._client = httpx.Client(transport=transport, base_url="http://test")
+
+        client.protect(tmp_image)
+
+        request = transport.requests[0]
+        payload = json.loads(request.read().decode())
+        assert payload["image"] == base64.b64encode(tmp_image.read_bytes()).decode()
+        client.close()
+
+    def test_analyze_uploads_full_input_image(self, tmp_image):
+        transport = _CountingTransport([_json_response({"ok": True})])
+        client = GoopFaceClient(base_url="http://test")
+        client._client = httpx.Client(transport=transport, base_url="http://test")
+
+        result = client.analyze(tmp_image)
+
+        request = transport.requests[0]
+        payload = json.loads(request.read().decode())
+        assert result == {"ok": True}
+        assert payload["image"] == base64.b64encode(tmp_image.read_bytes()).decode()
         client.close()
 
 

@@ -1,7 +1,9 @@
 """MCP server exposing goop-face tools to AI agents.
 
-Uses FastMCP over stdio transport. All tools accept file paths
-and return JSON. Face detection is always local (privacy-preserving).
+Uses FastMCP over stdio transport. All tools accept file paths and return
+JSON. `detect_faces` stays local; `protect_face` and `analyze_face` may
+process locally or upload the full input image to a configured backend,
+depending on tier and tool.
 """
 
 from __future__ import annotations
@@ -26,10 +28,11 @@ logger = logging.getLogger("goop_face.mcp")
 mcp_server = FastMCP(
     "goop-face",
     instructions=(
-        "Facial privacy protection tools. Detects faces locally "
-        "(no data leaves the machine), then protects them from "
-        "recognition systems using adversarial perturbations. "
-        "Supports local CPU inference or GPU backend for higher quality."
+        "Facial privacy protection tools. Face detection stays local. "
+        "Local protection runs on-device; server-backed protection and "
+        "analysis upload the full input image to the configured backend "
+        "for processing. Supports local CPU inference or GPU backend for "
+        "higher quality."
     ),
 )
 
@@ -164,8 +167,13 @@ async def protect_face(
 ) -> str:
     """Protect a facial image from recognition systems.
 
-    Face detection runs locally — the original image never leaves your machine.
-    Only the detected face crop is processed (locally or sent to the GPU backend).
+    Data flow depends on the selected tier:
+
+    - `local`: reads the full image locally, detects faces locally, and runs
+      the bundled ONNX model on aligned face crops.
+    - `server`: uploads the full input image to the configured backend client.
+    - `auto`: prefers `server` when a backend is configured; otherwise falls
+      back to `local`.
 
     Args:
         image_path: Absolute path to the input image file.
@@ -305,7 +313,8 @@ async def detect_faces(image_path: str) -> str:
 async def analyze_face(image_path: str) -> str:
     """Analyze a face image's vulnerability to facial recognition systems.
 
-    Requires a running goop-face-engine backend (GOOP_FACE_ENGINE_URL).
+    Requires a running goop-face-engine backend (GOOP_FACE_ENGINE_URL) and
+    uploads the full input image to that backend.
 
     Args:
         image_path: Absolute path to the face image file.

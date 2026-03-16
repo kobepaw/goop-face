@@ -1,10 +1,10 @@
 # goop-face
 
-Privacy-preserving facial protection -- detect faces locally, protect them from recognition systems using neural adversarial perturbations.
+Facial protection tooling with local detection, on-device protection, and optional server-backed protection.
 
 ## Features
 
-- **Local face detection** using InsightFace (buffalo_sc model, never leaves your machine)
+- **Local face detection** using InsightFace (buffalo_sc model)
 - **Local CPU protection** via ONNX perturbation generator (~30-60ms inference, no GPU required)
 - **GPU backend protection** via goop-face-engine (diffusion-based, higher quality, multi-model evasion scoring)
 - **MCP server** for AI agent integration (Claude Code, Claude Desktop, etc.)
@@ -30,7 +30,7 @@ For development:
 pip install "goop-face[dev,mcp]"
 ```
 
-**Note:** On first run, InsightFace will download the `buffalo_sc` detection model (~300MB). This is a one-time download.
+**Note:** On first run, InsightFace will download the `buffalo_sc` detection model (~300MB). That one-time model download requires network access.
 
 ## Quick Start
 
@@ -200,16 +200,15 @@ Use the same configuration in Claude Desktop's MCP settings.
 
 ### Privacy Model
 
-- Face detection **always** runs locally -- original images never leave your machine.
-- **Local tier**: Everything stays on-device. The ONNX generator runs via CPU, no network calls.
-- **Server tier**: Only the detected 112x112 face crop is sent to the GPU backend, not the full image.
+- `detect_faces`: Runs locally in this process. The detector itself does not make network requests after its model is installed.
+- **Local tier**: The full image is read locally, faces are detected locally, and the bundled ONNX generator runs on aligned face crops. No inference-time network calls are made.
+- **Server tier**: The current Python client and MCP server upload the full input image to `goop-face-engine` over HTTP. The backend returns the protected or analyzed result.
+- **Auto tier**: Chooses `server` when `GOOP_FACE_ENGINE_URL` is configured; otherwise it falls back to `local`.
 
 ### Processing Pipeline
 
-1. **Detect** -- InsightFace (buffalo_sc) finds faces and produces bounding boxes
-2. **Align** -- Each face is cropped and resized to 112x112
-3. **Perturb** -- The ONNX generator (local) or diffusion model (server) produces adversarial perturbations
-4. **Paste back** -- Protected crops are resized and blended back into the original image with soft Gaussian-blurred edges
+1. **Local protect path** -- Detect with InsightFace, align to 112x112, run the ONNX generator, then paste protected crops back into the original image.
+2. **Server protect/analyze path** -- Base64-encode the full input image, send it to the configured backend, and write the backend response to disk.
 
 ## Configuration
 

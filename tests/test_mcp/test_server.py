@@ -288,7 +288,8 @@ class TestProtectFace:
     async def test_server_tier(self, tmp_path):
         mock_client = MagicMock()
         mock_client.protect.return_value = _mock_server_result()
-        _inject_server_client(mock_client)
+        mock_detector = MagicMock()
+        _inject_server_client(mock_client, mock_detector=mock_detector)
 
         img_path = _make_test_image(tmp_path)
         result = json.loads(await protect_face(str(img_path), tier="server"))
@@ -298,7 +299,8 @@ class TestProtectFace:
         assert result["ssim"] == 0.91
         assert result["faces_protected"] == 1
         assert "output_path" in result
-        mock_client.protect.assert_called_once()
+        mock_client.protect.assert_called_once_with(str(img_path), mode="balanced")
+        mock_detector.detect.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_auto_tier_prefers_server(self, tmp_path):
@@ -306,19 +308,22 @@ class TestProtectFace:
         mock_client.protect.return_value = _mock_server_result()
         mock_protector = MagicMock()
         mock_protector.protect.return_value = _mock_local_result()
+        mock_detector = MagicMock()
 
         from goop_face.mcp.config import MCPConfig
 
         server_module._config = MCPConfig(engine_url="http://test:8900")
         server_module._client = mock_client
         server_module._local_protector = mock_protector
+        server_module._detector = mock_detector
 
         img_path = _make_test_image(tmp_path)
         result = json.loads(await protect_face(str(img_path), tier="auto"))
 
         assert result["tier"] == "server"
-        mock_client.protect.assert_called_once()
+        mock_client.protect.assert_called_once_with(str(img_path), mode="balanced")
         mock_protector.protect.assert_not_called()
+        mock_detector.detect.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_auto_tier_falls_back_to_local(self, tmp_path):
